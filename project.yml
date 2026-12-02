@@ -1,0 +1,35 @@
+name: SleepMonitor
+options:
+  bundleIdPrefix: com.example
+  deploymentTarget:
+    iOS: "16.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "5.9"
+    IPHONEOS_DEPLOYMENT_TARGET: "16.0"
+targets:
+  SleepMonitor:
+    type: application
+    platform: iOS
+    deploymentTarget: "16.0"
+    sources:
+      - SleepMonitor
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.example.sleepmonitor
+        INFOPLIST_FILE: SleepMonitor/Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        TARGETED_DEVICE_FAMILY: "1"
+        CODE_SIGN_STYLE: Automatic
+        DEVELOPMENT_TEAM: ""
+schemes:
+  SleepMonitor:
+    build:
+      targets:
+        SleepMonitor: all
+    run:
+      config: Debug
+    archive:
+      config: Release

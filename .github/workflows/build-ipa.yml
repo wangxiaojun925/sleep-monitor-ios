@@ -1,0 +1,63 @@
+name: Build unsigned IPA
+
+# 推送到 main 或 master 分支时自动构建；也可以在 Actions 页手动点 Run workflow。
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-14
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 定位项目目录
+        id: locate
+        run: |
+          if [ -f "project.yml" ]; then
+            echo "dir=." >> "$GITHUB_OUTPUT"
+          elif [ -f "sleep-monitor-ios/project.yml" ]; then
+            echo "dir=sleep-monitor-ios" >> "$GITHUB_OUTPUT"
+          else
+            echo "找不到 project.yml，请确认上传了完整的项目文件夹" >&2
+            exit 1
+          fi
+
+      - name: 安装 XcodeGen
+        run: brew install xcodegen
+
+      - name: 生成 Xcode 工程
+        run: |
+          cd "${{ steps.locate.outputs.dir }}"
+          xcodegen generate
+
+      - name: 编译（不签名，供 AltStore 重新签名）
+        run: |
+          cd "${{ steps.locate.outputs.dir }}"
+          xcodebuild archive \
+            -project SleepMonitor.xcodeproj \
+            -scheme SleepMonitor \
+            -configuration Release \
+            -archivePath build/SleepMonitor.xcarchive \
+            -destination 'generic/platform=iOS' \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY=""
+
+      - name: 打包 IPA
+        run: |
+          cd "${{ steps.locate.outputs.dir }}"
+          mkdir -p Payload
+          cp -R build/SleepMonitor.xcarchive/Products/Applications/SleepMonitor.app Payload/
+          zip -qry SleepMonitor.ipa Payload
+
+      - name: 上传产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: SleepMonitor-unsigned-ipa
+          path: ${{ steps.locate.outputs.dir }}/SleepMonitor.ipa
+          retention-days: 30
