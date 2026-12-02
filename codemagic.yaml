@@ -1,0 +1,31 @@
+workflows:
+  build-unsigned-ipa:
+    name: 鏋勫缓鏈鍚?IPA
+    instance_type: mac_mini_m1
+    max_build_duration: 30
+    environment:
+      xcode: latest
+      vars:
+        XCODE_SCHEME: SleepMonitor
+    scripts:
+      - name: 瀹夎 XcodeGen
+        script: brew install xcodegen
+      - name: 鐢熸垚 Xcode 宸ョ▼
+        script: xcodegen generate
+      - name: 缂栬瘧褰掓。锛堜笉绛惧悕锛屼緵 AltStore 閲嶇锛?        script: |
+          xcodebuild archive \
+            -project SleepMonitor.xcodeproj \
+            -scheme SleepMonitor \
+            -configuration Release \
+            -archivePath build/SleepMonitor.xcarchive \
+            -destination 'generic/platform=iOS' \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY=""
+      - name: 鎵撳寘 IPA
+        script: |
+          mkdir -p Payload
+          cp -R build/SleepMonitor.xcarchive/Products/Applications/SleepMonitor.app Payload/
+          zip -qry SleepMonitor.ipa Payload
+    artifacts:
+      - SleepMonitor.ipa
