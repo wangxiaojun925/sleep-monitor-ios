@@ -14,6 +14,14 @@ struct MonitoringView: View {
                     .background(Color.red.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
             }
 
+            if vm.audioInterrupted {
+                Text("音频被系统中断（来电/闹钟等），正在等待自动恢复…")
+                    .font(.footnote)
+                    .foregroundStyle(.orange)
+                    .padding()
+                    .background(Color.orange.opacity(0.1), in: RoundedRectangle(cornerRadius: 12))
+            }
+
             Text("正在监测")
                 .font(.title3.bold())
 
