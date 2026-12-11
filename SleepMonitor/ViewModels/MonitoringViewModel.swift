@@ -9,6 +9,8 @@ final class MonitoringViewModel: ObservableObject {
     @Published var currentAudioLevel: Double = 0
     @Published var epochs: [SleepEpoch] = []
     @Published var audioEvents: [AudioEvent] = []
+    /// 音频是否正被系统中断（来电/闹钟等），界面据此提示。
+    @Published var audioInterrupted = false
     @Published var errorMessage: String?
 
     let motion = MotionCollector()
@@ -21,6 +23,7 @@ final class MonitoringViewModel: ObservableObject {
 
     private var sessionStart: Date?
     private var timer: Timer?
+    private var tickCount = 0
     private var cancellables = Set<AnyCancellable>()
 
     init() {
@@ -44,6 +47,11 @@ final class MonitoringViewModel: ObservableObject {
             .receive(on: DispatchQueue.main)
             .sink { [weak self] value in self?.audioEvents = value }
             .store(in: &cancellables)
+
+        audio.$interruptionActive
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] value in self?.audioInterrupted = value }
+            .store(in: &cancellables)
     }
 
     func startMonitoring() {
@@ -66,6 +74,8 @@ final class MonitoringViewModel: ObservableObject {
         epochs = []
         audioEvents = []
         elapsed = 0
+        audioInterrupted = false
+        tickCount = 0
 
         do {
             try audio.start(recordingDirectory: StoragePaths.recordingsDirectory)
@@ -79,6 +89,11 @@ final class MonitoringViewModel: ObservableObject {
         timer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
             guard let self, let start = self.sessionStart else { return }
             self.elapsed = Date().timeIntervalSince(start)
+            // 每 60 秒做一次音频引擎健康检查，引擎意外停止时自动拉起。
+            self.tickCount += 1
+            if self.tickCount % 60 == 0 {
+                self.audio.ensureRunning()
+            }
         }
     }
 
@@ -118,6 +133,7 @@ final class MonitoringViewModel: ObservableObject {
 
         epochs = built
         isMonitoring = false
+        audioInterrupted = false
         sessionStart = nil
     }
 }
