@@ -96,7 +96,7 @@ struct HypnogramChart: View {
         guard !markerEvents.isEmpty, let plotFrame = proxy.plotAreaFrame else { return }
         let origin = geo[plotFrame].origin
         let x = location.x - origin.x
-        guard let date = proxy.value(atX: x) else { return }
+        guard let date = proxy.value(atX: x, as: Date.self) else { return }
         // 找距离点击位置最近的事件（3 分钟内视为命中）
         let nearest = markerEvents.min { a, b in
             abs(a.start.timeIntervalSince(date)) < abs(b.start.timeIntervalSince(date))
