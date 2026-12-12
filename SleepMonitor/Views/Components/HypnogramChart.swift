@@ -116,7 +116,6 @@ struct HypnogramChart: View {
 private struct EventDetailView: View {
     let event: AudioEvent
     @Environment(\.dismiss) private var dismiss
-    @StateObject private var player = AudioPlaybackController()
 
     var body: some View {
         NavigationStack {
@@ -126,11 +125,8 @@ private struct EventDetailView: View {
                 LabeledContent("结束时间", value: event.start.addingTimeInterval(event.duration).timeString)
                 LabeledContent("持续时长", value: event.duration.formattedDuration)
                 if let url = event.recordingURL {
-                    Button {
-                        player.toggle(url: url)
-                    } label: {
-                        Label(player.currentURL == url && player.isPlaying ? "停止播放" : "播放录音",
-                              systemImage: player.currentURL == url && player.isPlaying ? "stop.circle" : "play.circle")
+                    Section("录音回放") {
+                        WaveformPlayerView(url: url)
                     }
                 }
             }
