@@ -28,7 +28,10 @@ final class AudioMonitor: ObservableObject {
     private var loudThreshold: Double = 0.02
     private var silenceThreshold: Double = 0.006
     private var minEventDuration: TimeInterval = 1.0
-    private var postRoll: TimeInterval = 1.5
+    /// 最后一次声音之后再录多少秒才结束片段（要求 10~20 秒）
+    private var postRoll: TimeInterval = 15.0
+    /// 单段录音最长时间（要求 3~5 分钟），到点自动切段并循环续录
+    private var maxSegmentDuration: TimeInterval = 180.0
     private var apneaGap: TimeInterval = 10.0
     private var apneaActivityMax: Double = 0.10
     private let snoreZCRThreshold: Double = 0.02
@@ -101,6 +104,8 @@ final class AudioMonitor: ObservableObject {
     private func configureSession() throws {
         let session = AVAudioSession.sharedInstance()
         try session.setCategory(.playAndRecord, mode: .measurement, options: [.defaultToSpeaker])
+        // 16kHz 足以记录鼾声/梦话，同时把录音文件体积降到约三分之一
+        try? session.setPreferredSampleRate(16000)
         try session.setActive(true)
     }
 
@@ -269,7 +274,25 @@ final class AudioMonitor: ObservableObject {
             }
             if loud {
                 lastLoudTime = now
-            } else if let lastLoud = lastLoudTime, now.timeIntervalSince(lastLoud) >= postRoll {
+            }
+
+            // 到达单段上限（3 分钟）：切段；若仍在响，立即开始新的一段，循环续录
+            if now.timeIntervalSince(start) >= maxSegmentDuration {
+                finalizeRecording(start: start, kind: kind, url: url, now: now)
+                if loud, let newFile = makeFile(now: now) {
+                    do {
+                        try newFile.write(from: buffer)
+                        state = .recording(kind: kind, start: now, file: newFile, url: newFile.url)
+                        lastLoudTime = now
+                    } catch {
+                        try? FileManager.default.removeItem(at: newFile.url)
+                    }
+                }
+                return
+            }
+
+            // 最后一次声音之后再静音 postRoll 秒才结束本段
+            if !loud, let lastLoud = lastLoudTime, now.timeIntervalSince(lastLoud) >= postRoll {
                 finalizeRecording(start: start, kind: kind, url: url, now: now)
             }
         }
