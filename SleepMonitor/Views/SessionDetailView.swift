@@ -9,7 +9,7 @@ struct SessionDetailView: View {
             VStack(spacing: 16) {
                 scoreHeader
                 statsGrid
-                HypnogramChart(epochs: session.epochs)
+                HypnogramChart(epochs: session.epochs, events: session.audioEvents)
                 stageBreakdown
                 AudioEventsSection(events: session.audioEvents)
             }
