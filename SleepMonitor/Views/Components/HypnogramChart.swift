@@ -93,7 +93,8 @@ struct HypnogramChart: View {
     }
 
     private func handleTap(at location: CGPoint, proxy: ChartProxy, geo: GeometryProxy) {
-        guard !markerEvents.isEmpty, let plotFrame = proxy.plotAreaFrame else { return }
+        guard !markerEvents.isEmpty else { return }
+        let plotFrame = proxy.plotAreaFrame
         let origin = geo[plotFrame].origin
         let x = location.x - origin.x
         guard let date = proxy.value(atX: x, as: Date.self) else { return }
