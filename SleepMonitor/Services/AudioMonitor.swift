@@ -176,7 +176,7 @@ final class AudioMonitor: ObservableObject {
                 engine.inputNode.removeTap(onBus: 0)
                 tapInstalled = false
             }
-            try? engine.stop()
+            engine.stop()
             try? installTapAndStart()
         }
     }
