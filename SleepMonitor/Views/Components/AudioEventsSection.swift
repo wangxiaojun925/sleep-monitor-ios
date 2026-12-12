@@ -1,9 +1,9 @@
 import SwiftUI
 
-/// 声音事件列表（鼾声/梦话/呼吸暂停），支持回放录音片段。
+/// 声音事件列表（鼾声/梦话/呼吸暂停），点击展开音纹播放器。
 struct AudioEventsSection: View {
     let events: [AudioEvent]
-    @StateObject private var player = AudioPlaybackController()
+    @State private var expandedID: UUID?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -16,32 +16,43 @@ struct AudioEventsSection: View {
                     .foregroundStyle(.secondary)
             } else {
                 ForEach(events) { event in
-                    HStack(spacing: 12) {
-                        Image(systemName: event.kind.systemImage)
-                            .foregroundStyle(kindColor(event.kind))
-                            .frame(width: 28)
-
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(event.kind.displayName)
-                                .font(.subheadline.bold())
-                            Text("\(event.start.timeString) · 持续 \(Int(event.duration)) 秒")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-
-                        Spacer()
-
-                        if let url = event.recordingURL {
-                            Button {
-                                player.toggle(url: url)
-                            } label: {
-                                Image(systemName: player.currentURL == url && player.isPlaying
-                                      ? "stop.circle.fill" : "play.circle.fill")
-                                    .font(.title2)
+                    VStack(alignment: .leading, spacing: 8) {
+                        Button {
+                            withAnimation(.easeInOut(duration: 0.2)) {
+                                expandedID = (expandedID == event.id) ? nil : event.id
                             }
+                        } label: {
+                            HStack(spacing: 12) {
+                                Image(systemName: event.kind.systemImage)
+                                    .foregroundStyle(kindColor(event.kind))
+                                    .frame(width: 28)
+
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(event.kind.displayName)
+                                        .font(.subheadline.bold())
+                                    Text("\(event.start.timeString) · 持续 \(event.duration.formattedDuration)")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+
+                                Spacer()
+
+                                if event.recordingURL != nil {
+                                    Image(systemName: expandedID == event.id ? "chevron.down" : "play.circle")
+                                        .font(.title3)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+
+                        if expandedID == event.id, let url = event.recordingURL {
+                            WaveformPlayerView(url: url)
+                                .padding(.leading, 40)
                         }
                     }
-                    .padding(.vertical, 6)
+                    .padding(.vertical, 4)
                 }
             }
 
