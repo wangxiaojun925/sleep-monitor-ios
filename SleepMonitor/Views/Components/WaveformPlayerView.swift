@@ -1,9 +1,24 @@
 import SwiftUI
 
-/// 录音回放组件：音纹波形 + 播放进度 + 拖动定位。
+/// 自包含的录音播放器：内部管理播放状态（用于事件详情弹窗）。
 struct WaveformPlayerView: View {
     let url: URL
     @StateObject private var player = AudioPlaybackController()
+
+    var body: some View {
+        WaveformPlayerContent(player: player, url: url)
+            .onAppear { player.load(url: url) }
+            .onDisappear { player.stop() }
+    }
+}
+
+/// 波形 + 进度 + 拖动定位，使用外部传入的播放器（列表里共用同一个播放器）。
+struct WaveformPlayerContent: View {
+    @ObservedObject var player: AudioPlaybackController
+    let url: URL
+    /// 是否显示自带播放按钮（列表行的按钮在最外层，可设为 false）
+    var showsPlayButton: Bool = true
+
     /// 拖动中的临时进度（0~1），nil 表示未拖动
     @State private var dragProgress: Double?
 
@@ -13,31 +28,39 @@ struct WaveformPlayerView: View {
         return min(max(player.currentTime / player.duration, 0), 1)
     }
 
+    private var isThisClip: Bool { player.currentURL == url }
+
     var body: some View {
         VStack(spacing: 8) {
             waveformView
             HStack(spacing: 10) {
-                Button {
-                    player.toggle()
-                } label: {
-                    Image(systemName: player.isPlaying ? "pause.circle.fill" : "play.circle.fill")
-                        .font(.system(size: 30))
+                if showsPlayButton {
+                    Button {
+                        toggle()
+                    } label: {
+                        Image(systemName: player.isPlaying && isThisClip ? "pause.circle.fill" : "play.circle.fill")
+                            .font(.system(size: 30))
+                    }
+                    .buttonStyle(.plain)
                 }
-                .buttonStyle(.plain)
-
                 Text(timeText(player.currentTime))
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(.secondary)
-
                 Spacer()
-
                 Text(timeText(player.duration))
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(.secondary)
             }
         }
-        .onAppear { player.load(url: url) }
-        .onDisappear { player.stop() }
+    }
+
+    private func toggle() {
+        if isThisClip {
+            if player.isPlaying { player.pause() } else { player.play() }
+        } else {
+            player.load(url: url)
+            player.play()
+        }
     }
 
     private var waveformView: some View {
@@ -47,7 +70,7 @@ struct WaveformPlayerView: View {
                     RoundedRectangle(cornerRadius: 6)
                         .fill(Color.secondary.opacity(0.12))
                         .overlay(
-                            Text(player.isLoading ? "加载音纹…" : "无音频数据")
+                            Text(player.isLoading && isThisClip ? "加载音纹…" : "无音频数据")
                                 .font(.caption2)
                                 .foregroundStyle(.secondary)
                         )
@@ -61,11 +84,11 @@ struct WaveformPlayerView: View {
             .gesture(
                 DragGesture(minimumDistance: 0)
                     .onChanged { value in
-                        guard geo.size.width > 0 else { return }
+                        guard isThisClip, geo.size.width > 0 else { return }
                         dragProgress = min(max(value.location.x / geo.size.width, 0), 1)
                     }
                     .onEnded { value in
-                        guard geo.size.width > 0 else { return }
+                        guard isThisClip, geo.size.width > 0 else { return }
                         let ratio = min(max(value.location.x / geo.size.width, 0), 1)
                         player.seek(to: ratio * player.duration)
                         dragProgress = nil
