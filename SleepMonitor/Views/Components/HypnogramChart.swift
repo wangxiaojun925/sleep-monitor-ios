@@ -1,64 +1,59 @@
 import SwiftUI
-import Charts
 
-/// 睡眠分期图（hypnogram）：横轴为时间，纵轴为睡眠阶段；
-/// 叠加鼾声/呼吸暂停事件标记，点击曲线上的标记可查看事件时长与时间。
+/// 睡眠分期曲线：连续曲线按睡眠阶段着色，鼾声/梦话/呼吸暂停以彩色圆点标在曲线上；
+/// 点击圆点可查看事件详情与录音。
 struct HypnogramChart: View {
     let epochs: [SleepEpoch]
     var events: [AudioEvent] = []
 
     @State private var selectedEvent: AudioEvent?
 
-    /// 曲线上只标注鼾声与呼吸暂停（梦话保留在事件列表中）
-    private var markerEvents: [AudioEvent] {
-        events.filter { $0.kind == .snore || $0.kind == .apnea }
+    // 内边距（左侧留一点、底部留时间刻度）
+    private let leftInset: CGFloat = 2
+    private let rightInset: CGFloat = 2
+    private let topInset: CGFloat = 12
+    private let bottomInset: CGFloat = 24
+
+    // MARK: - 数据
+
+    private var startTime: Date { epochs.first?.start ?? Date() }
+
+    private var totalSpan: TimeInterval {
+        guard let first = epochs.first, let last = epochs.last else { return 0 }
+        return max(1, last.end.timeIntervalSince(first.start))
+    }
+
+    /// 归一化活动量的基准（取 90 分位，避免个别大动作把曲线压扁）
+    private var activityScale: Double {
+        let sorted = epochs.map(\.activity).sorted()
+        guard !sorted.isEmpty else { return 0.001 }
+        let index = min(sorted.count - 1, Int(Double(sorted.count) * 0.9))
+        return max(sorted[index], 0.001)
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("睡眠分期")
                 .font(.headline)
-            if epochs.isEmpty {
-                Text("无数据")
+
+            if epochs.count < 2 {
+                Text("数据不足")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, minHeight: 120)
             } else {
-                Chart {
-                    ForEach(epochs) { epoch in
-                        BarMark(
-                            xStart: .value("开始", epoch.start),
-                            xEnd: .value("结束", epoch.end),
-                            y: .value("阶段", epoch.stage.rank)
-                        )
-                        .foregroundStyle(Color(hex: epoch.stage.colorHex))
+                GeometryReader { geo in
+                    Canvas { context, size in
+                        drawCurve(context: context, size: size)
                     }
-                    ForEach(markerEvents) { event in
-                        RuleMark(x: .value("事件", event.start))
-                            .foregroundStyle(markerColor(event.kind).opacity(0.65))
-                            .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
-                    }
-                }
-                .chartYAxis {
-                    AxisMarks(values: [0, 1, 2, 3]) { value in
-                        AxisValueLabel {
-                            if let rank = value.as(Int.self) {
-                                Text(SleepStage.stage(forRank: rank).displayName)
-                            }
+                    .contentShape(Rectangle())
+                    .gesture(
+                        DragGesture(minimumDistance: 0).onEnded { value in
+                            handleTap(x: value.location.x, width: geo.size.width)
                         }
-                    }
+                    )
                 }
-                .chartOverlay { proxy in
-                    GeometryReader { geo in
-                        Rectangle()
-                            .fill(Color.clear)
-                            .contentShape(Rectangle())
-                            .onTapGesture { location in
-                                handleTap(at: location, proxy: proxy, geo: geo)
-                            }
-                    }
-                }
-                .frame(height: 180)
+                .frame(height: 190)
 
                 legend
             }
@@ -70,49 +65,165 @@ struct HypnogramChart: View {
         }
     }
 
-    private var legend: some View {
-        HStack(spacing: 14) {
-            legendItem(color: .blue, text: "鼾声")
-            legendItem(color: .orange, text: "呼吸暂停")
-            Spacer()
-            Text("点击标记看详情")
-                .font(.caption2)
-                .foregroundStyle(.secondary)
+    // MARK: - 绘制
+
+    private func drawCurve(context: GraphicsContext, size: CGSize) {
+        let plotRect = CGRect(
+            x: leftInset,
+            y: topInset,
+            width: max(1, size.width - leftInset - rightInset),
+            height: max(1, size.height - topInset - bottomInset)
+        )
+
+        let scale = activityScale
+        func x(_ date: Date) -> CGFloat {
+            let ratio = date.timeIntervalSince(startTime) / totalSpan
+            return plotRect.minX + CGFloat(min(max(ratio, 0), 1)) * plotRect.width
+        }
+        func yValue(_ epoch: SleepEpoch) -> CGFloat {
+            let activityNorm = min(max(epoch.activity / scale, 0), 1)
+            let stageNorm = Double(epoch.stage.rank) / 3.0
+            let blended = 0.7 * activityNorm + 0.3 * stageNorm
+            return plotRect.maxY - CGFloat(blended) * plotRect.height
+        }
+
+        // 1) 连续曲线：按相同阶段分组，减少绘制次数
+        var runStart = 0
+        for i in 1...epochs.count {
+            let isEnd = (i == epochs.count)
+            if isEnd || epochs[i].stage != epochs[runStart].stage {
+                var path = Path()
+                var firstPoint = true
+                var j = runStart
+                while j < i {
+                    let point = CGPoint(x: x(epochs[j].start), y: yValue(epochs[j]))
+                    if firstPoint {
+                        path.move(to: point)
+                        firstPoint = false
+                    } else {
+                        path.addLine(to: point)
+                    }
+                    j += 1
+                }
+                // 与下一段衔接，保证曲线不断开
+                if i < epochs.count {
+                    path.addLine(to: CGPoint(x: x(epochs[i].start), y: yValue(epochs[i])))
+                }
+                context.stroke(
+                    path,
+                    with: .color(Color(hex: epochs[runStart].stage.colorHex)),
+                    style: StrokeStyle(lineWidth: 2.2, lineCap: .round, lineJoin: .round)
+                )
+                runStart = i
+            }
+        }
+
+        // 2) 声音事件圆点（鼾声/梦话/呼吸暂停）
+        for event in events {
+            let point = CGPoint(x: x(event.start), y: interpolatedY(at: event.start, yValue: yValue))
+            let dot = Path(ellipseIn: CGRect(x: point.x - 3.6, y: point.y - 3.6, width: 7.2, height: 7.2))
+            context.fill(dot, with: .color(dotColor(event.kind)))
+            context.stroke(dot, with: .color(.white.opacity(0.9)), lineWidth: 1.1)
+        }
+
+        // 3) 时间刻度
+        drawTimeMarks(context: context, plotRect: plotRect)
+    }
+
+    /// 按时间插值出曲线上的 y 坐标（事件圆点落在曲线对应位置）
+    private func interpolatedY(at date: Date, yValue: (SleepEpoch) -> CGFloat) -> CGFloat {
+        guard !epochs.isEmpty else { return 0 }
+        var index = 0
+        while index < epochs.count - 1 && epochs[index].end <= date {
+            index += 1
+        }
+        let current = epochs[index]
+        guard index > 0 else { return yValue(current) }
+        let previous = epochs[index - 1]
+        let t0 = previous.start.timeIntervalSince1970
+        let t1 = current.start.timeIntervalSince1970
+        guard t1 > t0 else { return yValue(current) }
+        let ratio = min(max((date.timeIntervalSince1970 - t0) / (t1 - t0), 0), 1)
+        return yValue(previous) + CGFloat(ratio) * (yValue(current) - yValue(previous))
+    }
+
+    private func drawTimeMarks(context: GraphicsContext, plotRect: CGRect) {
+        let tickCount = 5
+        for i in 0..<tickCount {
+            let ratio = Double(i) / Double(tickCount - 1)
+            let date = startTime.addingTimeInterval(totalSpan * ratio)
+            let xPos = plotRect.minX + CGFloat(ratio) * plotRect.width
+            let resolved = context.resolve(
+                Text(date.timeString).font(.system(size: 9)).foregroundColor(.secondary)
+            )
+            let textSize = resolved.measure(in: CGSize(width: 120, height: 20))
+            let xOffset = min(max(xPos - textSize.width / 2, 0), plotRect.maxX - textSize.width)
+            context.draw(resolved, at: CGPoint(x: xOffset, y: plotRect.maxY + 8), anchor: .topLeading)
         }
     }
 
-    private func legendItem(color: Color, text: String) -> some View {
-        HStack(spacing: 4) {
-            Rectangle()
-                .fill(color.opacity(0.7))
-                .frame(width: 12, height: 2)
-            Text(text)
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-        }
-    }
+    // MARK: - 交互
 
-    private func handleTap(at location: CGPoint, proxy: ChartProxy, geo: GeometryProxy) {
-        guard !markerEvents.isEmpty else { return }
-        let plotFrame = proxy.plotAreaFrame
-        let origin = geo[plotFrame].origin
-        let x = location.x - origin.x
-        guard let date = proxy.value(atX: x, as: Date.self) else { return }
-        // 找距离点击位置最近的事件（3 分钟内视为命中）
-        let nearest = markerEvents.min { a, b in
-            abs(a.start.timeIntervalSince(date)) < abs(b.start.timeIntervalSince(date))
+    private func handleTap(x locationX: CGFloat, width: CGFloat) {
+        guard !events.isEmpty else { return }
+        let plotWidth = max(1, width - leftInset - rightInset)
+        let ratio = min(max((locationX - leftInset) / plotWidth, 0), 1)
+        let tappedTime = startTime.addingTimeInterval(totalSpan * ratio)
+        let nearest = events.min { a, b in
+            abs(a.start.timeIntervalSince(tappedTime)) < abs(b.start.timeIntervalSince(tappedTime))
         }
-        if let nearest, abs(nearest.start.timeIntervalSince(date)) <= 180 {
+        if let nearest, abs(nearest.start.timeIntervalSince(tappedTime)) <= 180 {
             selectedEvent = nearest
         }
     }
 
-    private func markerColor(_ kind: AudioEventKind) -> Color {
-        kind == .apnea ? .orange : .blue
+    // MARK: - 样式
+
+    private func dotColor(_ kind: AudioEventKind) -> Color {
+        switch kind {
+        case .snore: return Color(hex: "#00BCD4")
+        case .talk: return Color(hex: "#FF4081")
+        case .apnea: return Color(hex: "#FF5252")
+        }
+    }
+
+    private var legend: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 10) {
+                ForEach([SleepStage.deep, .light, .rem, .awake], id: \.self) { stage in
+                    HStack(spacing: 3) {
+                        Capsule().fill(Color(hex: stage.colorHex)).frame(width: 14, height: 3)
+                        Text(stage.displayName)
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+            HStack(spacing: 10) {
+                legendDot(.snore)
+                legendDot(.talk)
+                legendDot(.apnea)
+                Spacer()
+                Text("点击圆点看详情")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private func legendDot(_ kind: AudioEventKind) -> some View {
+        HStack(spacing: 3) {
+            Circle()
+                .fill(dotColor(kind))
+                .frame(width: 7, height: 7)
+            Text(kind.displayName)
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+        }
     }
 }
 
-/// 事件详情：时长、开始/结束时间，可回放录音片段。
+/// 事件详情：时长、开始/结束时间，可回放录音片段（含音纹进度条）。
 private struct EventDetailView: View {
     let event: AudioEvent
     @Environment(\.dismiss) private var dismiss
