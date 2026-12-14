@@ -2,6 +2,7 @@ import SwiftUI
 
 struct HomeView: View {
     @EnvironmentObject var store: SleepSessionStore
+    @Environment(\.scenePhase) private var scenePhase
     @StateObject private var vm = MonitoringViewModel()
     @State private var showMonitoring = false
 
@@ -16,6 +17,10 @@ struct HomeView: View {
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding()
                             .background(Color.red.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
+                    }
+
+                    if let draft = vm.pendingDraft {
+                        draftCard(draft)
                     }
 
                     startButton
@@ -37,7 +42,42 @@ struct HomeView: View {
             .sheet(isPresented: $showMonitoring) {
                 MonitoringView(vm: vm)
             }
+            .onChange(of: scenePhase) { phase in
+                // 进入后台时立即落盘一次监测草稿，尽量少丢数据
+                if phase == .background {
+                    vm.persistDraft()
+                }
+            }
         }
+    }
+
+    /// 发现上次未结束的监测（App 被系统终止），提供恢复或结束
+    private func draftCard(_ draft: MonitoringDraft) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Label("发现未结束的睡眠监测", systemImage: "exclamationmark.triangle.fill")
+                .font(.headline)
+                .foregroundStyle(.orange)
+
+            Text("开始于 \(draft.sessionStart.shortDateString) \(draft.sessionStart.timeString)，已保存约 \(max(1, draft.epochs.count / 2)) 分钟数据。")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+
+            HStack(spacing: 10) {
+                Button("恢复并继续监测") {
+                    vm.resumeDraft()
+                    showMonitoring = true
+                }
+                .buttonStyle(.borderedProminent)
+
+                Button("结束并生成报告") {
+                    vm.finalizeDraft()
+                }
+                .buttonStyle(.bordered)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding()
+        .background(Color.orange.opacity(0.1), in: RoundedRectangle(cornerRadius: 16))
     }
 
     private var startButton: some View {
