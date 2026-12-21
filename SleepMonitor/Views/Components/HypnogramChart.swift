@@ -1,17 +1,16 @@
 import SwiftUI
 
-/// 睡眠分期曲线：连续曲线按睡眠阶段着色，鼾声/梦话/呼吸暂停以彩色圆点标在曲线上；
-/// 点击圆点可查看事件详情与录音。
+/// 睡眠分期曲线：连续曲线按睡眠阶段着色，鼾声/梦话/呼吸暂停以彩色圆点标在曲线上。
 struct HypnogramChart: View {
     let epochs: [SleepEpoch]
     var events: [AudioEvent] = []
 
-    @State private var selectedEvent: AudioEvent?
+    @Environment(\.colorScheme) private var colorScheme
 
     // 内边距（左侧留一点、底部留时间刻度）
     private let leftInset: CGFloat = 2
     private let rightInset: CGFloat = 2
-    private let topInset: CGFloat = 12
+    private let topInset: CGFloat = 14
     private let bottomInset: CGFloat = 24
 
     // MARK: - 数据
@@ -31,10 +30,18 @@ struct HypnogramChart: View {
         return max(sorted[index], 0.001)
     }
 
+    // MARK: - 视图
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("睡眠分期")
-                .font(.headline)
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .firstTextBaseline) {
+                Text("睡眠分期")
+                    .font(.headline)
+                Spacer()
+                Text("整晚波动曲线")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
 
             if epochs.count < 2 {
                 Text("数据不足")
@@ -42,27 +49,33 @@ struct HypnogramChart: View {
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, minHeight: 120)
             } else {
-                GeometryReader { geo in
-                    Canvas { context, size in
-                        drawCurve(context: context, size: size)
-                    }
-                    .contentShape(Rectangle())
-                    .gesture(
-                        DragGesture(minimumDistance: 0).onEnded { value in
-                            handleTap(x: value.location.x, width: geo.size.width)
-                        }
-                    )
+                Canvas { context, size in
+                    drawCurve(context: context, size: size)
                 }
                 .frame(height: 190)
 
                 legend
             }
         }
-        .padding()
-        .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 16))
-        .sheet(item: $selectedEvent) { event in
-            EventDetailView(event: event)
-        }
+        .padding(16)
+        .background(cardBackground)
+        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .stroke(Color.white.opacity(colorScheme == .dark ? 0.08 : 0.65), lineWidth: 1)
+        )
+        .shadow(color: Color.black.opacity(colorScheme == .dark ? 0.35 : 0.08), radius: 14, x: 0, y: 8)
+    }
+
+    /// 卡片底色：淡蓝紫渐变（深色模式下为深蓝紫）
+    private var cardBackground: some View {
+        LinearGradient(
+            colors: colorScheme == .dark
+                ? [Color(hex: "#141B30"), Color(hex: "#1B1D3B")]
+                : [Color(hex: "#F1F6FF"), Color(hex: "#F8F2FF")],
+            startPoint: .topLeading,
+            endPoint: .bottomTrailing
+        )
     }
 
     // MARK: - 绘制
@@ -87,7 +100,42 @@ struct HypnogramChart: View {
             return plotRect.maxY - CGFloat(blended) * plotRect.height
         }
 
-        // 1) 连续曲线：按相同阶段分组，减少绘制次数
+        // 0) 淡网格线
+        for i in 1...3 {
+            let y = plotRect.minY + plotRect.height * CGFloat(i) / 4.0
+            var grid = Path()
+            grid.move(to: CGPoint(x: plotRect.minX, y: y))
+            grid.addLine(to: CGPoint(x: plotRect.maxX, y: y))
+            context.stroke(
+                grid,
+                with: .color(Color.primary.opacity(0.06)),
+                style: StrokeStyle(lineWidth: 0.6, dash: [3, 5])
+            )
+        }
+
+        // 1) 曲线下方的渐隐填充，让曲线更有层次
+        if let first = epochs.first, let last = epochs.last {
+            var area = Path()
+            area.move(to: CGPoint(x: x(first.start), y: plotRect.maxY))
+            for epoch in epochs {
+                area.addLine(to: CGPoint(x: x(epoch.start), y: yValue(epoch)))
+            }
+            area.addLine(to: CGPoint(x: x(last.start), y: plotRect.maxY))
+            area.closeSubpath()
+            context.fill(
+                area,
+                with: .linearGradient(
+                    Gradient(colors: [
+                        Color(hex: "#6366F1").opacity(colorScheme == .dark ? 0.28 : 0.16),
+                        Color(hex: "#6366F1").opacity(0.0)
+                    ]),
+                    startPoint: CGPoint(x: plotRect.midX, y: plotRect.minY),
+                    endPoint: CGPoint(x: plotRect.midX, y: plotRect.maxY)
+                )
+            )
+        }
+
+        // 2) 连续曲线：按相同阶段分组，颜色区分 + 淡淡的发光底层
         var runStart = 0
         for i in 1...epochs.count {
             let isEnd = (i == epochs.count)
@@ -109,24 +157,36 @@ struct HypnogramChart: View {
                 if i < epochs.count {
                     path.addLine(to: CGPoint(x: x(epochs[i].start), y: yValue(epochs[i])))
                 }
+                let color = Color(hex: epochs[runStart].stage.colorHex)
                 context.stroke(
                     path,
-                    with: .color(Color(hex: epochs[runStart].stage.colorHex)),
-                    style: StrokeStyle(lineWidth: 2.2, lineCap: .round, lineJoin: .round)
+                    with: .color(color.opacity(0.18)),
+                    style: StrokeStyle(lineWidth: 7, lineCap: .round, lineJoin: .round)
+                )
+                context.stroke(
+                    path,
+                    with: .color(color),
+                    style: StrokeStyle(lineWidth: 2.3, lineCap: .round, lineJoin: .round)
                 )
                 runStart = i
             }
         }
 
-        // 2) 声音事件圆点（鼾声/梦话/呼吸暂停）
+        // 3) 声音事件圆点（鼾声/梦话/呼吸暂停，统一用 markerColor）
         for event in events {
             let point = CGPoint(x: x(event.start), y: interpolatedY(at: event.start, yValue: yValue))
-            let dot = Path(ellipseIn: CGRect(x: point.x - 3.6, y: point.y - 3.6, width: 7.2, height: 7.2))
-            context.fill(dot, with: .color(dotColor(event.kind)))
-            context.stroke(dot, with: .color(.white.opacity(0.9)), lineWidth: 1.1)
+            let radius: CGFloat = 4.2
+            let dot = Path(ellipseIn: CGRect(x: point.x - radius, y: point.y - radius,
+                                             width: radius * 2, height: radius * 2))
+            context.fill(dot, with: .color(event.kind.markerColor))
+            context.stroke(
+                dot,
+                with: .color(colorScheme == .dark ? Color(hex: "#141B30") : .white),
+                lineWidth: 1.4
+            )
         }
 
-        // 3) 时间刻度
+        // 4) 时间刻度
         drawTimeMarks(context: context, plotRect: plotRect)
     }
 
@@ -162,93 +222,40 @@ struct HypnogramChart: View {
         }
     }
 
-    // MARK: - 交互
-
-    private func handleTap(x locationX: CGFloat, width: CGFloat) {
-        guard !events.isEmpty else { return }
-        let plotWidth = max(1, width - leftInset - rightInset)
-        let ratio = min(max((locationX - leftInset) / plotWidth, 0), 1)
-        let tappedTime = startTime.addingTimeInterval(totalSpan * ratio)
-        let nearest = events.min { a, b in
-            abs(a.start.timeIntervalSince(tappedTime)) < abs(b.start.timeIntervalSince(tappedTime))
-        }
-        if let nearest, abs(nearest.start.timeIntervalSince(tappedTime)) <= 180 {
-            selectedEvent = nearest
-        }
-    }
-
-    // MARK: - 样式
-
-    private func dotColor(_ kind: AudioEventKind) -> Color {
-        switch kind {
-        case .snore: return Color(hex: "#00BCD4")
-        case .talk: return Color(hex: "#FF4081")
-        case .apnea: return Color(hex: "#FF5252")
-        }
-    }
+    // MARK: - 图例
 
     private var legend: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 10) {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 12) {
                 ForEach([SleepStage.deep, .light, .rem, .awake], id: \.self) { stage in
-                    HStack(spacing: 3) {
-                        Capsule().fill(Color(hex: stage.colorHex)).frame(width: 14, height: 3)
+                    HStack(spacing: 4) {
+                        Capsule()
+                            .fill(Color(hex: stage.colorHex))
+                            .frame(width: 14, height: 3)
                         Text(stage.displayName)
                             .font(.caption2)
                             .foregroundStyle(.secondary)
                     }
                 }
+                Spacer()
             }
-            HStack(spacing: 10) {
+            HStack(spacing: 14) {
                 legendDot(.snore)
                 legendDot(.talk)
                 legendDot(.apnea)
                 Spacer()
-                Text("点击圆点看详情")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
             }
         }
     }
 
     private func legendDot(_ kind: AudioEventKind) -> some View {
-        HStack(spacing: 3) {
+        HStack(spacing: 4) {
             Circle()
-                .fill(dotColor(kind))
-                .frame(width: 7, height: 7)
+                .fill(kind.markerColor)
+                .frame(width: 8, height: 8)
             Text(kind.displayName)
                 .font(.caption2)
                 .foregroundStyle(.secondary)
         }
-    }
-}
-
-/// 事件详情：时长、开始/结束时间，可回放录音片段（含音纹进度条）。
-private struct EventDetailView: View {
-    let event: AudioEvent
-    @Environment(\.dismiss) private var dismiss
-
-    var body: some View {
-        NavigationStack {
-            Form {
-                LabeledContent("类型", value: event.kind.displayName)
-                LabeledContent("开始时间", value: event.start.timeString)
-                LabeledContent("结束时间", value: event.start.addingTimeInterval(event.duration).timeString)
-                LabeledContent("持续时长", value: event.duration.formattedDuration)
-                if let url = event.recordingURL {
-                    Section("录音回放") {
-                        WaveformPlayerView(url: url)
-                    }
-                }
-            }
-            .navigationTitle("事件详情")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("关闭") { dismiss() }
-                }
-            }
-        }
-        .presentationDetents([.medium])
     }
 }
