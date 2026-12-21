@@ -55,3 +55,15 @@ extension Date {
         return f.string(from: self)
     }
 }
+
+extension AudioEventKind {
+    /// 声音事件的统一标识色（曲线圆点 / 图例 / 列表共用）。
+    /// 三种颜色彼此拉开：青（鼾声）/ 紫（梦话）/ 红（呼吸暂停）。
+    var markerColor: Color {
+        switch self {
+        case .snore: return Color(hex: "#00B8D4")
+        case .talk: return Color(hex: "#8E24AA")
+        case .apnea: return Color(hex: "#E53935")
+        }
+    }
+}
