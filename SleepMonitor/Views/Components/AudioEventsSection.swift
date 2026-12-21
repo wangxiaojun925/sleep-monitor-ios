@@ -111,10 +111,6 @@ struct AudioEventsSection: View {
     }
 
     private func kindColor(_ kind: AudioEventKind) -> Color {
-        switch kind {
-        case .snore: return .blue
-        case .talk: return .purple
-        case .apnea: return .orange
-        }
+        kind.markerColor
     }
 }
