@@ -116,29 +116,7 @@ struct HypnogramChart: View {
             )
         }
 
-        // 1) 曲线下方的渐隐填充，让曲线更有层次
-        if let first = epochs.first, let last = epochs.last {
-            var area = Path()
-            area.move(to: CGPoint(x: x(first.start), y: plotRect.maxY))
-            for epoch in epochs {
-                area.addLine(to: CGPoint(x: x(epoch.start), y: yValue(epoch)))
-            }
-            area.addLine(to: CGPoint(x: x(last.start), y: plotRect.maxY))
-            area.closeSubpath()
-            context.fill(
-                area,
-                with: .linearGradient(
-                    Gradient(colors: [
-                        Color(hex: "#6366F1").opacity(colorScheme == .dark ? 0.28 : 0.16),
-                        Color(hex: "#6366F1").opacity(0.0)
-                    ]),
-                    startPoint: CGPoint(x: plotRect.midX, y: plotRect.minY),
-                    endPoint: CGPoint(x: plotRect.midX, y: plotRect.maxY)
-                )
-            )
-        }
-
-        // 2) 连续曲线：按相同阶段分组，颜色区分 + 淡淡的发光底层
+        // 1) 连续曲线：按相同阶段分组着色（只描主线条，不要发光轮廓）
         var runStart = 0
         for i in 1...epochs.count {
             let isEnd = (i == epochs.count)
@@ -161,11 +139,6 @@ struct HypnogramChart: View {
                     path.addLine(to: CGPoint(x: x(epochs[i].start), y: yValue(epochs[i])))
                 }
                 let color = Color(hex: epochs[runStart].stage.colorHex)
-                context.stroke(
-                    path,
-                    with: .color(color.opacity(0.18)),
-                    style: StrokeStyle(lineWidth: 7, lineCap: .round, lineJoin: .round)
-                )
                 context.stroke(
                     path,
                     with: .color(color),
@@ -246,11 +219,10 @@ struct HypnogramChart: View {
                 ForEach(AudioEventKind.allCases) { kind in
                     soundToggle(kind)
                 }
-                Spacer()
-                Text("点标签显示/隐藏")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
             }
+            Text("点标签显示/隐藏")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
         }
     }
 
@@ -267,7 +239,7 @@ struct HypnogramChart: View {
                 }
             }
         } label: {
-            HStack(spacing: 5) {
+            HStack(spacing: 4) {
                 Circle()
                     .fill(color)
                     .frame(width: 8, height: 8)
@@ -275,15 +247,19 @@ struct HypnogramChart: View {
                 Text(kind.displayName)
                     .font(.caption2)
                     .foregroundStyle(isOn ? color : Color.secondary)
+                    .lineLimit(1)
                 Image(systemName: isOn ? "checkmark.circle.fill" : "circle")
                     .font(.system(size: 10))
                     .foregroundStyle(isOn ? color : Color.secondary.opacity(0.45))
             }
-            .padding(.horizontal, 9)
-            .padding(.vertical, 5)
+            .padding(.horizontal, 6)
+            .frame(maxWidth: .infinity)
+            .frame(height: 30)
             .background(Capsule().fill(isOn ? color.opacity(0.16) : Color.primary.opacity(0.05)))
             .overlay(Capsule().stroke(isOn ? color.opacity(0.45) : Color.clear, lineWidth: 1))
+            .contentShape(Capsule())
         }
         .buttonStyle(.plain)
+        .frame(maxWidth: .infinity)
     }
 }
