@@ -5,6 +5,9 @@ struct HypnogramChart: View {
     let epochs: [SleepEpoch]
     var events: [AudioEvent] = []
 
+    /// 当前在曲线上显示的声音类别（点下方标签开关）
+    @State private var visibleKinds: Set<AudioEventKind> = []
+
     @Environment(\.colorScheme) private var colorScheme
 
     // 内边距（左侧留一点、底部留时间刻度）
@@ -172,8 +175,8 @@ struct HypnogramChart: View {
             }
         }
 
-        // 3) 声音事件圆点（鼾声/梦话/呼吸暂停，统一用 markerColor）
-        for event in events {
+        // 3) 声音事件圆点（只画当前选中显示的类别）
+        for event in events where visibleKinds.contains(event.kind) {
             let point = CGPoint(x: x(event.start), y: interpolatedY(at: event.start, yValue: yValue))
             let radius: CGFloat = 4.2
             let dot = Path(ellipseIn: CGRect(x: point.x - radius, y: point.y - radius,
@@ -239,23 +242,48 @@ struct HypnogramChart: View {
                 }
                 Spacer()
             }
-            HStack(spacing: 14) {
-                legendDot(.snore)
-                legendDot(.talk)
-                legendDot(.apnea)
+            HStack(spacing: 8) {
+                ForEach(AudioEventKind.allCases) { kind in
+                    soundToggle(kind)
+                }
                 Spacer()
+                Text("点标签显示/隐藏")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
             }
         }
     }
 
-    private func legendDot(_ kind: AudioEventKind) -> some View {
-        HStack(spacing: 4) {
-            Circle()
-                .fill(kind.markerColor)
-                .frame(width: 8, height: 8)
-            Text(kind.displayName)
-                .font(.caption2)
-                .foregroundStyle(.secondary)
+    /// 声音类别开关：点一下显示该类圆点，再点一下隐藏
+    private func soundToggle(_ kind: AudioEventKind) -> some View {
+        let isOn = visibleKinds.contains(kind)
+        let color = kind.markerColor
+        return Button {
+            withAnimation(.easeInOut(duration: 0.15)) {
+                if isOn {
+                    visibleKinds.remove(kind)
+                } else {
+                    visibleKinds.insert(kind)
+                }
+            }
+        } label: {
+            HStack(spacing: 5) {
+                Circle()
+                    .fill(color)
+                    .frame(width: 8, height: 8)
+                    .opacity(isOn ? 1 : 0.4)
+                Text(kind.displayName)
+                    .font(.caption2)
+                    .foregroundStyle(isOn ? color : Color.secondary)
+                Image(systemName: isOn ? "checkmark.circle.fill" : "circle")
+                    .font(.system(size: 10))
+                    .foregroundStyle(isOn ? color : Color.secondary.opacity(0.45))
+            }
+            .padding(.horizontal, 9)
+            .padding(.vertical, 5)
+            .background(Capsule().fill(isOn ? color.opacity(0.16) : Color.primary.opacity(0.05)))
+            .overlay(Capsule().stroke(isOn ? color.opacity(0.45) : Color.clear, lineWidth: 1))
         }
+        .buttonStyle(.plain)
     }
 }
