@@ -219,10 +219,8 @@ struct HypnogramChart: View {
                 ForEach(AudioEventKind.allCases) { kind in
                     soundToggle(kind)
                 }
+                Spacer(minLength: 0)
             }
-            Text("点标签显示/隐藏")
-                .font(.caption2)
-                .foregroundStyle(.secondary)
         }
     }
 
@@ -252,14 +250,13 @@ struct HypnogramChart: View {
                     .font(.system(size: 10))
                     .foregroundStyle(isOn ? color : Color.secondary.opacity(0.45))
             }
-            .padding(.horizontal, 6)
-            .frame(maxWidth: .infinity)
+            .padding(.horizontal, 10)
             .frame(height: 30)
+            .fixedSize(horizontal: true, vertical: false)
             .background(Capsule().fill(isOn ? color.opacity(0.16) : Color.primary.opacity(0.05)))
             .overlay(Capsule().stroke(isOn ? color.opacity(0.45) : Color.clear, lineWidth: 1))
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)
-        .frame(maxWidth: .infinity)
     }
 }
