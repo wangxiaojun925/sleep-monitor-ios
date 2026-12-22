@@ -242,12 +242,12 @@ final class AudioMonitor: ObservableObject {
             imag.withUnsafeMutableBufferPointer { imagBuf in
                 var split = DSPSplitComplex(realp: realBuf.baseAddress!, imagp: imagBuf.baseAddress!)
                 channel.withMemoryRebound(to: DSPComplex.self, capacity: half) { complexPtr in
-                    vDSP_ctoz(complexPtr, 2, &split, 1, UInt32(half))
+                    vDSP_ctoz(complexPtr, 2, &split, 1, vDSP_Length(half))
                 }
                 vDSP_fft_zrip(setup, &split, 1, vDSP_Length(log2(Double(n))), FFTDirection(FFT_FORWARD))
 
                 var magnitudes = [Float](repeating: 0, count: half)
-                vDSP_zvmags(&split, 1, &magnitudes, 1, UInt32(half))
+                vDSP_zvmags(&split, 1, &magnitudes, 1, vDSP_Length(half))
 
                 let sampleRate = buffer.format.sampleRate
                 guard sampleRate > 0 else { return }
