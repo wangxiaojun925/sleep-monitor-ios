@@ -1,12 +1,13 @@
 import Foundation
 import AVFoundation
 import Combine
+import Accelerate
 
 /// 麦克风采集 + 鼾声/梦话/疑似呼吸暂停（音频侧）检测 + 事件片段录音。
 ///
 /// 检测原理（简化版，非医学诊断）：
-/// - 响度超过阈值且零交叉率（ZCR）较低 → 判为鼾声（低频、规律）。
-/// - 响度超过阈值且 ZCR 较高 → 判为梦话/说话（高频、多变）。
+/// - 用 FFT 计算 500Hz 以下能量占比：低频占主导 → 鼾声；否则 → 梦话/说话。
+/// - 单次事件：从检测到声音开始录，最后一次声音后静音 20 秒才结束；单段最长 5 分钟。
 /// - 入睡静止状态下，声音消失超过约 10 秒 → 疑似呼吸暂停（仅筛查式提醒）。
 final class AudioMonitor: ObservableObject {
     @Published var currentLevel: Double = 0   // 当前 RMS（线性，0~1）
@@ -28,18 +29,25 @@ final class AudioMonitor: ObservableObject {
     private var loudThreshold: Double = 0.02
     private var silenceThreshold: Double = 0.006
     private var minEventDuration: TimeInterval = 1.0
-    /// 最后一次声音之后再录多少秒才结束片段（要求 10~20 秒）
-    private var postRoll: TimeInterval = 15.0
-    /// 单段录音最长时间（要求 3~5 分钟），到点自动切段并循环续录
-    private var maxSegmentDuration: TimeInterval = 180.0
+    /// 最后一次声音之后再静音多少秒才结束片段（要求 20 秒）
+    private var postRoll: TimeInterval = 20.0
+    /// 单段录音最长时间（要求 5 分钟），到点自动切段并循环续录
+    private var maxSegmentDuration: TimeInterval = 300.0
     private var apneaGap: TimeInterval = 10.0
     private var apneaActivityMax: Double = 0.10
-    private let snoreZCRThreshold: Double = 0.02
+    /// 低频能量占比 ≥ 该值判为鼾声（否则梦话）
+    private let snoreLowRatioThreshold: Double = 0.5
 
     // 噪声底自动校准（启动后前约 3 秒采样环境音量）
     private var noiseFloor: Double = 0.005
     private var calibrationSamples: [Double] = []
     private var calibrated = false
+
+    // 频谱特征累计（用于事件结束时判定鼾声/梦话）
+    private var snoreLowRatioSum: Double = 0
+    private var snoreFeatureCount: Int = 0
+    private var fftSetup: FFTSetup?
+    private var fftSize: Int = 0
 
     // 录音状态机
     private enum RecState {
@@ -197,29 +205,69 @@ final class AudioMonitor: ObservableObject {
         guard frames > 0 else { return }
 
         var sumSquares: Float = 0
-        var crossings = 0
-        var prev: Float = 0
         for i in 0..<frames {
             let value = channel[i]
             sumSquares += value * value
-            if i > 0, (prev < 0 && value >= 0) || (prev >= 0 && value < 0) {
-                crossings += 1
-            }
-            prev = value
         }
 
         let rms = Double(sqrt(sumSquares / Float(frames)))
-        let zcr = Double(crossings) / Double(frames)
+        let lowRatio = lowFrequencyRatio(buffer: buffer)
         let now = Date()
 
         DispatchQueue.main.async { [weak self] in
             self?.currentLevel = rms
         }
 
-        handle(rms: rms, zcr: zcr, now: now, buffer: buffer)
+        handle(rms: rms, lowRatio: lowRatio, now: now, buffer: buffer)
     }
 
-    private func handle(rms: Double, zcr: Double, now: Date, buffer: AVAudioPCMBuffer) {
+    /// 计算 500Hz 以下能量占比（0~1），用来区分鼾声（低频为主）与梦话（高频更多）。
+    private func lowFrequencyRatio(buffer: AVAudioPCMBuffer) -> Double {
+        guard let channel = buffer.floatChannelData?[0] else { return 0 }
+        let n = Int(buffer.frameLength)
+        guard n >= 256, n % 2 == 0 else { return 0 }
+        let half = n / 2
+
+        if fftSize != n {
+            if let old = fftSetup { vDSP_destroy_fftsetup(old) }
+            fftSetup = vDSP_create_fftsetup(vDSP_Length(log2(Double(n))), FFTRadix(kFFTRadix2))
+            fftSize = n
+        }
+        guard let setup = fftSetup else { return 0 }
+
+        var result: Double = 0
+        var real = [Float](repeating: 0, count: half)
+        var imag = [Float](repeating: 0, count: half)
+        real.withUnsafeMutableBufferPointer { realBuf in
+            imag.withUnsafeMutableBufferPointer { imagBuf in
+                var split = DSPSplitComplex(realp: realBuf.baseAddress!, imagp: imagBuf.baseAddress!)
+                channel.withMemoryRebound(to: DSPComplex.self, capacity: half) { complexPtr in
+                    vDSP_ctoz(complexPtr, 2, &split, 1, UInt32(half))
+                }
+                vDSP_fft_zrip(setup, &split, 1, vDSP_Length(log2(Double(n))), FFTDirection(FFT_FORWARD))
+
+                var magnitudes = [Float](repeating: 0, count: half)
+                vDSP_zvmags(&split, 1, &magnitudes, 1, UInt32(half))
+
+                let sampleRate = buffer.format.sampleRate
+                guard sampleRate > 0 else { return }
+                let binWidth = sampleRate / Double(n)
+                let cutoffBin = Int(500.0 / binWidth)
+
+                var low: Double = 0
+                var total: Double = 0
+                for i in 1..<half {
+                    let magnitude = Double(magnitudes[i])
+                    total += magnitude
+                    if i <= cutoffBin { low += magnitude }
+                }
+                result = total > 0 ? low / total : 0
+            }
+        }
+        return result
+    }
+
+    private func handle(rms: Double, lowRatio: Double, now: Date, buffer: AVAudioPCMBuffer) {
         stateLock.lock()
         defer { stateLock.unlock() }
 
@@ -250,11 +298,15 @@ final class AudioMonitor: ObservableObject {
                 lastLoudEnd = nil
                 apneaFlagged = false
                 lastLoudTime = now
-                let kind: AudioEventKind = zcr < snoreZCRThreshold ? .snore : .talk
+                let kind: AudioEventKind = lowRatio >= snoreLowRatioThreshold ? .snore : .talk
+                snoreLowRatioSum = 0
+                snoreFeatureCount = 0
                 if let file = makeFile(now: now) {
                     do {
                         try file.write(from: buffer)
                         state = .recording(kind: kind, start: now, file: file, url: file.url)
+                        snoreLowRatioSum = lowRatio
+                        snoreFeatureCount = 1
                     } catch {
                         // 首帧写入失败：放弃该片段，避免产生空文件
                         try? FileManager.default.removeItem(at: file.url)
@@ -274,9 +326,11 @@ final class AudioMonitor: ObservableObject {
             }
             if loud {
                 lastLoudTime = now
+                snoreLowRatioSum += lowRatio
+                snoreFeatureCount += 1
             }
 
-            // 到达单段上限（3 分钟）：切段；若仍在响，立即开始新的一段，循环续录
+            // 到达单段上限（5 分钟）：切段；若仍在响，立即开始新的一段，循环续录
             if now.timeIntervalSince(start) >= maxSegmentDuration {
                 finalizeRecording(start: start, kind: kind, url: url, now: now)
                 if loud, let newFile = makeFile(now: now) {
@@ -284,6 +338,8 @@ final class AudioMonitor: ObservableObject {
                         try newFile.write(from: buffer)
                         state = .recording(kind: kind, start: now, file: newFile, url: newFile.url)
                         lastLoudTime = now
+                        snoreLowRatioSum = lowRatio
+                        snoreFeatureCount = 1
                     } catch {
                         try? FileManager.default.removeItem(at: newFile.url)
                     }
@@ -329,8 +385,9 @@ final class AudioMonitor: ObservableObject {
     private func finalizeRecording(start: Date, kind: AudioEventKind, url: URL, now: Date) {
         let duration = now.timeIntervalSince(start)
         if duration >= minEventDuration {
+            let finalKind = resolvedKind(fallback: kind)
             let event = AudioEvent(
-                kind: kind,
+                kind: finalKind,
                 start: start,
                 duration: duration,
                 recordingURL: url,
@@ -345,6 +402,15 @@ final class AudioMonitor: ObservableObject {
         apneaFlagged = false
         state = .idle
         lastLoudTime = nil
+        snoreLowRatioSum = 0
+        snoreFeatureCount = 0
+    }
+
+    /// 用整段录音累计的低频能量占比判定：低频占主导 → 鼾声，否则 → 梦话。
+    private func resolvedKind(fallback: AudioEventKind) -> AudioEventKind {
+        guard snoreFeatureCount > 0 else { return fallback }
+        let average = snoreLowRatioSum / Double(snoreFeatureCount)
+        return average >= snoreLowRatioThreshold ? .snore : .talk
     }
 
     private func finalizeCurrentRecording(at now: Date) {
