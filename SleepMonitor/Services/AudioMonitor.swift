@@ -8,7 +8,7 @@ import Accelerate
 /// 检测原理（简化版，非医学诊断）：
 /// - 用 FFT 计算 500Hz 以下能量占比：低频占主导 → 鼾声；否则 → 梦话/说话。
 /// - 单次事件：从检测到声音开始录，最后一次声音后静音 20 秒才结束；单段最长 5 分钟。
-/// - 入睡静止状态下，声音消失超过约 10 秒 → 疑似呼吸暂停（仅筛查式提醒）。
+/// - 鼾声/梦话结束后继续录“静音段”：静音 ≥10 秒且体动小 → 疑似呼吸暂停（带录音，仅筛查式提醒）。
 final class AudioMonitor: ObservableObject {
     @Published var currentLevel: Double = 0   // 当前 RMS（线性，0~1）
     @Published var isRunning = false
@@ -35,6 +35,8 @@ final class AudioMonitor: ObservableObject {
     private var maxSegmentDuration: TimeInterval = 300.0
     private var apneaGap: TimeInterval = 10.0
     private var apneaActivityMax: Double = 0.10
+    /// 呼吸暂停静音段最长录多少秒（到点结束本段并按 10 秒门槛判定）
+    private var apneaRecordMax: TimeInterval = 60.0
     /// 低频能量占比 ≥ 该值判为鼾声（否则梦话）
     private let snoreLowRatioThreshold: Double = 0.5
 
@@ -57,10 +59,6 @@ final class AudioMonitor: ObservableObject {
     private var state: RecState = .idle
     private var lastLoudTime: Date?
 
-    // 呼吸暂停（静默间隙）跟踪
-    private var lastLoudEnd: Date?
-    private var apneaFlagged = false
-
     private let stateLock = NSLock()
 
     /// tap 是否已安装（避免重复安装/移除导致运行时崩溃）
@@ -82,8 +80,6 @@ final class AudioMonitor: ObservableObject {
         // 每次开始监测都重新校准，适应当前房间的环境噪声
         calibrated = false
         calibrationSamples.removeAll()
-        lastLoudEnd = nil
-        apneaFlagged = false
 
         try configureSession()
         try installTapAndStart()
@@ -295,25 +291,7 @@ final class AudioMonitor: ObservableObject {
         switch state {
         case .idle:
             if loud {
-                lastLoudEnd = nil
-                apneaFlagged = false
-                lastLoudTime = now
-                let kind: AudioEventKind = lowRatio >= snoreLowRatioThreshold ? .snore : .talk
-                snoreLowRatioSum = 0
-                snoreFeatureCount = 0
-                if let file = makeFile(now: now) {
-                    do {
-                        try file.write(from: buffer)
-                        state = .recording(kind: kind, start: now, file: file, url: file.url)
-                        snoreLowRatioSum = lowRatio
-                        snoreFeatureCount = 1
-                    } catch {
-                        // 首帧写入失败：放弃该片段，避免产生空文件
-                        try? FileManager.default.removeItem(at: file.url)
-                    }
-                }
-            } else {
-                trackApnea(now: now)
+                startLoudRecording(lowRatio: lowRatio, now: now, buffer: buffer)
             }
 
         case .recording(let kind, let start, let file, let url):
@@ -321,9 +299,16 @@ final class AudioMonitor: ObservableObject {
                 try file.write(from: buffer)
             } catch {
                 // 写入失败：立即收尾，避免持续丢音频
-                finalizeRecording(start: start, kind: kind, url: url, now: now)
+                finalizeRecording(start: start, kind: kind, url: url, now: now, startApneaWatch: false)
                 return
             }
+
+            if kind == .apnea {
+                // 正在录“呼吸暂停静音段”
+                handleApneaRecording(start: start, url: url, loud: loud, lowRatio: lowRatio, now: now, buffer: buffer)
+                return
+            }
+
             if loud {
                 lastLoudTime = now
                 snoreLowRatioSum += lowRatio
@@ -332,22 +317,17 @@ final class AudioMonitor: ObservableObject {
 
             // 到达单段上限（5 分钟）：切段；若仍在响，立即开始新的一段，循环续录
             if now.timeIntervalSince(start) >= maxSegmentDuration {
-                finalizeRecording(start: start, kind: kind, url: url, now: now)
-                if loud, let newFile = makeFile(now: now) {
-                    do {
-                        try newFile.write(from: buffer)
-                        state = .recording(kind: kind, start: now, file: newFile, url: newFile.url)
-                        lastLoudTime = now
-                        snoreLowRatioSum = lowRatio
-                        snoreFeatureCount = 1
-                    } catch {
-                        try? FileManager.default.removeItem(at: newFile.url)
-                    }
+                finalizeRecording(start: start, kind: kind, url: url, now: now, startApneaWatch: false)
+                if loud {
+                    startLoudRecording(lowRatio: lowRatio, now: now, buffer: buffer)
+                } else {
+                    beginApneaWatch(now: now)
                 }
                 return
             }
 
             // 最后一次声音之后再静音 postRoll 秒才结束本段
+            // （结束的同时会立即开始录“呼吸暂停静音段”）
             if !loud, let lastLoud = lastLoudTime, now.timeIntervalSince(lastLoud) >= postRoll {
                 finalizeRecording(start: start, kind: kind, url: url, now: now)
             }
@@ -360,29 +340,77 @@ final class AudioMonitor: ObservableObject {
         silenceThreshold = min(max(noiseFloor * 1.5, 0.003), 0.02)
     }
 
-    private func trackApnea(now: Date) {
-        // 仅在体动较小（可能已入睡）时评估呼吸声中断。
-        guard let provider = activityProvider, provider() < apneaActivityMax else {
-            lastLoudEnd = nil
-            apneaFlagged = false
+    /// 开始一段鼾声/梦话录音（首帧写入）。
+    private func startLoudRecording(lowRatio: Double, now: Date, buffer: AVAudioPCMBuffer) {
+        lastLoudTime = now
+        snoreLowRatioSum = 0
+        snoreFeatureCount = 0
+        guard let file = makeFile(now: now) else { return }
+        do {
+            try file.write(from: buffer)
+            state = .recording(kind: lowRatio >= snoreLowRatioThreshold ? .snore : .talk,
+                               start: now, file: file, url: file.url)
+            snoreLowRatioSum = lowRatio
+            snoreFeatureCount = 1
+        } catch {
+            // 首帧写入失败：放弃该片段，避免产生空文件
+            try? FileManager.default.removeItem(at: file.url)
+        }
+    }
+
+    /// 开始录“呼吸暂停静音段”（从鼾声/梦话录音结束那一刻起）。
+    private func beginApneaWatch(now: Date) {
+        guard let file = makeFile(now: now) else { return }
+        state = .recording(kind: .apnea, start: now, file: file, url: file.url)
+    }
+
+    /// 静音段录音处理：声音回来 / 体动 / 到上限 → 收尾判定。
+    private func handleApneaRecording(start: Date, url: URL, loud: Bool, lowRatio: Double,
+                                      now: Date, buffer: AVAudioPCMBuffer) {
+        if loud {
+            // 声音回来了：静音段到此为止（≥10 秒才算呼吸暂停），并立即开始新的鼾声/梦话录音
+            finalizeApneaSegment(start: start, url: url, now: now)
+            startLoudRecording(lowRatio: lowRatio, now: now, buffer: buffer)
             return
         }
-        guard let last = lastLoudEnd else { return }
-        if now.timeIntervalSince(last) >= apneaGap, !apneaFlagged {
-            apneaFlagged = true
+
+        let activity = activityProvider?() ?? 0
+        if activity >= apneaActivityMax {
+            // 体动明显 → 不是呼吸暂停，放弃本段
+            try? FileManager.default.removeItem(at: url)
+            state = .idle
+            lastLoudTime = nil
+            return
+        }
+
+        if now.timeIntervalSince(start) >= apneaRecordMax {
+            // 静音已到上限（60 秒）→ 按 10 秒门槛判定后结束
+            finalizeApneaSegment(start: start, url: url, now: now)
+        }
+    }
+
+    private func finalizeApneaSegment(start: Date, url: URL, now: Date) {
+        let duration = now.timeIntervalSince(start)
+        if duration >= apneaGap {
             let event = AudioEvent(
                 kind: .apnea,
-                start: last,
-                duration: now.timeIntervalSince(last),
-                recordingURL: nil,
+                start: start,
+                duration: duration,
+                recordingURL: url,
                 peakLevel: 0,
                 confidence: 0.4
             )
             emit(event)
+        } else {
+            try? FileManager.default.removeItem(at: url)
         }
+        state = .idle
+        lastLoudTime = nil
+        snoreLowRatioSum = 0
+        snoreFeatureCount = 0
     }
 
-    private func finalizeRecording(start: Date, kind: AudioEventKind, url: URL, now: Date) {
+    private func finalizeRecording(start: Date, kind: AudioEventKind, url: URL, now: Date, startApneaWatch: Bool = true) {
         let duration = now.timeIntervalSince(start)
         if duration >= minEventDuration {
             let finalKind = resolvedKind(fallback: kind)
@@ -398,12 +426,15 @@ final class AudioMonitor: ObservableObject {
         } else {
             try? FileManager.default.removeItem(at: url)
         }
-        lastLoudEnd = now
-        apneaFlagged = false
         state = .idle
         lastLoudTime = nil
         snoreLowRatioSum = 0
         snoreFeatureCount = 0
+
+        // 鼾声/梦话结束后紧接着录“呼吸暂停静音段”，结束后统一判定
+        if startApneaWatch {
+            beginApneaWatch(now: now)
+        }
     }
 
     /// 用整段录音累计的低频能量占比判定：低频占主导 → 鼾声，否则 → 梦话。
@@ -417,7 +448,11 @@ final class AudioMonitor: ObservableObject {
         stateLock.lock()
         defer { stateLock.unlock() }
         if case .recording(let kind, let start, _, let url) = state {
-            finalizeRecording(start: start, kind: kind, url: url, now: now)
+            if kind == .apnea {
+                finalizeApneaSegment(start: start, url: url, now: now)
+            } else {
+                finalizeRecording(start: start, kind: kind, url: url, now: now, startApneaWatch: false)
+            }
         }
     }
 
